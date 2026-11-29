@@ -1,7 +1,7 @@
 import {NextRequest} from 'next/server';
 import {isOpenRouterModelId} from '../../../../lib/openrouter-free-utils';
 import {database} from '../../../../lib/server/db';
-import {apiError,createApiKey,readJson,safeOrigin,userWorkspace} from '../../../../lib/server/platform';
+import {apiError,createApiKey,defaultAgentModel,readJson,safeOrigin,userWorkspace,validEmojiLogo} from '../../../../lib/server/platform';
 import {getCreditBalance} from '../../../../lib/server/credits';
 export const runtime='nodejs';export const dynamic='force-dynamic';
 const S='vachaspati_private';
@@ -13,7 +13,7 @@ export async function GET(req:NextRequest,{params}:Params){
   const who=await userWorkspace(req);if(!who)return apiError('Unauthorized',401);
   if(name==='agents'){
    const r=await database().query(`
-    select a.id,a.name,a.instructions,a.status,a.language_code,a.voice_id,a.llm_model,a.greeting,
+    select a.id,a.name,a.avatar_emoji,a.instructions,a.status,a.language_code,a.voice_id,a.llm_model,a.greeting,
       a.accent_color,a.interaction_mode,a.created_at,
       coalesce(array_agg(d.domain) filter(where d.domain is not null),'{}'::text[]) as domains
     from ${S}.vachaspati_agents a left join ${S}.vachaspati_agent_domains d on d.agent_id=a.id
@@ -60,15 +60,18 @@ export async function POST(req:NextRequest,{params}:Params){
   const nameValue=typeof data.name==='string'?data.name.trim():'';
   const instructions=typeof data.instructions==='string'?data.instructions.trim():'';
   const language=typeof data.language==='string'?data.language.trim():'en';
-  const llmModel=typeof data.llmModel==='string'?data.llmModel.trim():process.env.OPENROUTER_DEFAULT_MODEL||'';
+  const avatarEmoji=data.avatarEmoji!==undefined?validEmojiLogo(data.avatarEmoji):'🎙️';
+  const interactionMode=typeof data.interactionMode==='string'?data.interactionMode:'voice-text';
+  const requestedModel=typeof data.llmModel==='string'&&isOpenRouterModelId(data.llmModel.trim())?data.llmModel.trim():'';
+  const llmModel=requestedModel||defaultAgentModel();
   if(!nameValue||nameValue.length>90||instructions.length>10000||
-      !/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(language)||
-      !isOpenRouterModelId(llmModel))return apiError('Specify a valid name, language and OpenRouter model',400);
+      !avatarEmoji||!['voice-text','voice','text'].includes(interactionMode)||
+      !/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(language))return apiError('Specify a valid agent name, emoji, language and description',400);
   const greeting=typeof data.greeting==='string'?data.greeting.trim().slice(0,300):'';
   const created=await database().query<{id:string}>(`
-   insert into ${S}.vachaspati_agents(account_id,name,instructions,language_code,llm_model,greeting,status)
-   values($1,$2,$3,$4,$5,$6,'draft') returning id`,
-   [who.account_id,nameValue,instructions,language,llmModel,greeting]);
+   insert into ${S}.vachaspati_agents(account_id,name,avatar_emoji,instructions,language_code,llm_model,greeting,interaction_mode,status)
+   values($1,$2,$3,$4,$5,$6,$7,$8,'draft') returning id`,
+   [who.account_id,nameValue,avatarEmoji,instructions,language,llmModel,greeting,interactionMode]);
   return Response.json({id:created.rows[0].id,status:'draft'},{status:201});
  }catch{return apiError('Unable to save workspace record',503);}
 }

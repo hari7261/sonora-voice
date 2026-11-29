@@ -1,6 +1,7 @@
 import 'server-only';
 import {createHash,randomBytes} from 'node:crypto';
 import type {NextRequest} from 'next/server';
+import {isOpenRouterModelId} from '../openrouter-free-utils';
 import {database} from './db';
 import {getSessionUser,SESSION_COOKIE,sha256} from './credentials';
 
@@ -13,8 +14,16 @@ export function safeOrigin(req:NextRequest){
   try{
     const supplied=new URL(origin);
     const own=new URL(req.url);
-    return (supplied.protocol==='https:'||supplied.hostname==='localhost') &&
-      (supplied.origin===own.origin||!!process.env.APP_ORIGIN&&supplied.origin===process.env.APP_ORIGIN);
+    const loopback=['localhost','127.0.0.1','[::1]'].includes(supplied.hostname);
+    const protoOk=supplied.protocol==='https:'||(supplied.protocol==='http:'&&(process.env.NODE_ENV!=='production'||loopback));
+    if(!protoOk)return false;
+    const hostHeader=req.headers.get('host')?.split(',')[0].trim();
+    const forwardedHost=req.headers.get('x-forwarded-host')?.split(',')[0].trim();
+    const originHost=supplied.host.toLowerCase();
+    return supplied.origin===own.origin||
+      (!!process.env.APP_ORIGIN&&supplied.origin===process.env.APP_ORIGIN)||
+      (!!hostHeader&&originHost===hostHeader.toLowerCase())||
+      (!!forwardedHost&&originHost===forwardedHost.toLowerCase());
   }catch{return false;}
 }
 export async function userWorkspace(req:NextRequest,roles=['owner','admin','developer','viewer']):Promise<Workspace|null>{
@@ -60,10 +69,21 @@ export function hostAllowed(origin:string,hosts:string[]):boolean{
   catch{return false;}
 }
 export function agentIdValid(value:unknown){return validUuid(value);}
-export type AgentRow={id:string;account_id:string;name:string;instructions:string;status:string;language_code:string;voice_id:string|null;llm_model:string|null;greeting:string;accent_color:string;interaction_mode:string};
+export function defaultAgentModel():string{
+  const configured=process.env.OPENROUTER_DEFAULT_MODEL?.trim();
+  if(configured&&isOpenRouterModelId(configured))return configured;
+  return 'nvidia/nemotron-3.5-lightning:free';
+}
+export function validEmojiLogo(value:unknown):string|null{
+  if(typeof value!=='string')return null;
+  const trimmed=value.trim();
+  if(!trimmed||trimmed.length>16||/[<>]/.test(trimmed))return null;
+  return trimmed;
+}
+export type AgentRow={id:string;account_id:string;name:string;avatar_emoji:string;instructions:string;status:string;language_code:string;voice_id:string|null;llm_model:string|null;greeting:string;accent_color:string;interaction_mode:string};
 export async function accountAgent(account:string,id:string):Promise<AgentRow|null>{
   const result=await database().query<AgentRow>(
-    `select id,account_id,name,instructions,status,language_code,voice_id,llm_model,greeting,accent_color,interaction_mode
+    `select id,account_id,name,avatar_emoji,instructions,status,language_code,voice_id,llm_model,greeting,accent_color,interaction_mode
        from ${S}.vachaspati_agents where account_id=$1 and id=$2`,[account,id]);
   return result.rows[0]??null;
 }

@@ -164,6 +164,8 @@ function toWav(buffer){
 async function toggleMic(){
  if(recorder&&recorder.state==='recording'){recorder.stop();return;}
  if(busy)return;
+ if(!window.isSecureContext){showError(new Error('Microphone requires HTTPS or localhost.'));return;}
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof MediaRecorder==='undefined'){showError(new Error('Microphone is unavailable in this browser.'));return;}
  try{
   stream=await navigator.mediaDevices.getUserMedia({audio:true});
   recorder=new MediaRecorder(stream);
@@ -374,7 +376,7 @@ function mount(){
   if(!res.ok)throw new Error('Agent not available for this website');
   config=await res.json();
   var agentName=config.name||'Assistant';
-  var initial=agentName.trim().charAt(0).toUpperCase()||'A';
+  var initial=(config.avatarEmoji&&config.avatarEmoji.trim())||agentName.trim().charAt(0).toUpperCase()||'A';
   var color=/^#[a-f0-9]{6}$/i.test(config.accentColor)?config.accentColor:'#a61d33';
   host.style.setProperty('--vch-color',color);
   avatar.textContent=initial;

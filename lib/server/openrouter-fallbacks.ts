@@ -1,9 +1,16 @@
 import 'server-only';
 import {database} from './db';
-import {arrangeFallbacks,extractFreeTextModels,type FreeTextModel,type FallbackPreference} from '../openrouter-free-utils';
+import {
+ arrangeFallbacks,
+ extractFreeTextModels,
+ type FreeTextModel,
+ type FallbackPreference
+} from '../openrouter-free-utils';
+
 const S='vachaspati_private';
+
 export async function liveFreeModels(forceFresh=false):Promise<FreeTextModel[]>{
- const url='https://openrouter.ai/api/v1/models?output_modalities=text&max_price=0&max_output_price=0&limit=1000';
+ const url='https://openrouter.ai/api/v1/models';
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),9000);
  try{
@@ -19,7 +26,13 @@ export async function liveFreeModels(forceFresh=false):Promise<FreeTextModel[]>{
   return models;
  }finally{clearTimeout(timer);}
 }
+
 let prefsCache:{rows:FallbackPreference[];expires:number}|null=null;
+
+export function clearFallbackPrefsCache(){
+ prefsCache=null;
+}
+
 export async function fallbackPreferences():Promise<FallbackPreference[]>{
  if(prefsCache&&prefsCache.expires>Date.now())return prefsCache.rows;
  try{
@@ -28,7 +41,6 @@ export async function fallbackPreferences():Promise<FallbackPreference[]>{
   prefsCache={rows:r.rows,expires:Date.now()+60_000};
   return r.rows;
  }catch(e){
-  // Keep the old app working until the new migration is applied.
   if((e as {code?:string}).code==='42P01'){
    prefsCache={rows:[],expires:Date.now()+60_000};
    return [];
@@ -36,11 +48,40 @@ export async function fallbackPreferences():Promise<FallbackPreference[]>{
   throw e;
  }
 }
-export async function eligibleModelChain(primary:string):Promise<string[]>{
- // A failed catalog lookup MUST NOT cause use of stale possibly paid model IDs.
- const [catalog,prefs]=await Promise.all([liveFreeModels(false),fallbackPreferences()]);
- return arrangeFallbacks(primary,catalog,prefs);
+
+async function verifiedDbFreeModels():Promise<FreeTextModel[]>{
+ try{
+  const r=await database().query<{model_id:string;name:string;context_length:number}>(`
+   select model_id,name,context_length
+   from ${S}.vachaspati_openrouter_fallbacks
+   where enabled=true
+     and catalog_available=true
+     and prompt_price=0
+     and completion_price=0
+     and context_length>=8192
+     and (model_id like '%:free' or model_id='openrouter/free')
+     and last_verified_at>now()-interval '24 hours'
+   order by priority,model_id`);
+  return r.rows.map(row=>({id:row.model_id,name:row.name,context_length:row.context_length}));
+ }catch{
+  return [];
+ }
 }
+
+export async function eligibleModelChain(primary:string):Promise<string[]>{
+ const prefsPromise=fallbackPreferences();
+ try{
+  const [catalog,prefs]=await Promise.all([liveFreeModels(false),prefsPromise]);
+  return arrangeFallbacks(primary,catalog,prefs);
+ }catch(err){
+  const [recentCatalog,prefs]=await Promise.all([verifiedDbFreeModels(),prefsPromise]);
+  if(recentCatalog.length>0){
+   return arrangeFallbacks(primary,recentCatalog,prefs);
+  }
+  throw err;
+ }
+}
+
 export async function syncFreeFallbackRegistry():Promise<{models:number;nowUnavailable:number}>{
  const models=await liveFreeModels(true);
  const client=await database().connect();
@@ -63,6 +104,7 @@ export async function syncFreeFallbackRegistry():Promise<{models:number;nowUnava
   const r=await client.query<{count:string}>(`select count(*)::text as count
     from ${S}.vachaspati_openrouter_fallbacks where catalog_available=false`);
   await client.query('commit');
+  clearFallbackPrefsCache();
   return {models:models.length,nowUnavailable:Number(r.rows[0].count)};
  }catch(e){await client.query('rollback');throw e;}finally{client.release();}
 }

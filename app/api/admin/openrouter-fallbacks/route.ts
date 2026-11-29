@@ -3,7 +3,7 @@ import {database} from '../../../../lib/server/db';
 import {requireAdmin,audit} from '../../../../lib/server/admin';
 import {apiError,readJson,safeOrigin} from '../../../../lib/server/platform';
 import {MODEL_ID_PATTERN} from '../../../../lib/openrouter-free-utils';
-import {syncFreeFallbackRegistry} from '../../../../lib/server/openrouter-fallbacks';
+import {clearFallbackPrefsCache,syncFreeFallbackRegistry} from '../../../../lib/server/openrouter-fallbacks';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const S='vachaspati_private';
@@ -62,6 +62,7 @@ export async function PATCH(req:NextRequest){
      values($1,'openrouter.fallback.updated','openrouter_fallback',$2,$3::jsonb)`,
      [admin.user_id,id,JSON.stringify({enabled,priority})]);
    await client.query('commit');
+   clearFallbackPrefsCache();
    return Response.json({ok:true});
   }catch(e){await client.query('rollback');throw e;}finally{client.release();}
  }catch{return apiError('Unable to update fallback settings',503);}

@@ -3,6 +3,7 @@ import {database} from '../../../../lib/server/db';
 import {flag} from '../../../../lib/server/admin';
 import {sendVerification} from '../../../../lib/server/email-verification';
 import {SESSION_COOKIE,createSession,emailAddress,getSessionUser,hashPassword,isLoginRateLimited,passwordAcceptable,recordFailedLogin,revokeSession,sessionCookieOptions,verifyPassword} from '../../../../lib/server/credentials';
+import {safeOrigin} from '../../../../lib/server/platform';
 
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -11,11 +12,6 @@ function json(body:unknown,status=200){
   const r=NextResponse.json(body,{status});
   r.headers.set('Cache-Control','no-store');
   return r;
-}
-function validOrigin(req:NextRequest){
-  const origin=req.headers.get('origin');
-  const requested=new URL(req.url).origin;
-  return !!origin&&(origin===requested||(!!process.env.APP_ORIGIN&&origin===process.env.APP_ORIGIN));
 }
 async function body(req:NextRequest):Promise<Record<string,unknown>|null>{
   if(Number(req.headers.get('content-length')||0)>4096)return null;
@@ -43,7 +39,7 @@ export async function GET(req:NextRequest,{params}:Params){
 export async function POST(req:NextRequest,{params}:Params){
   const action=(await params).action;
   if(!['register','login','logout'].includes(action))return json({error:'Not found'},404);
-  if(!validOrigin(req))return json({error:'Request origin not permitted'},403);
+  if(!safeOrigin(req))return json({error:'Request origin not permitted'},403);
   if(action==='logout'){
     try {
       await revokeSession(req.cookies.get(SESSION_COOKIE)?.value);
