@@ -1,21 +1,96 @@
-name: Vachaspati platform checks
+name: Vachaspati AI Platform CI
+
 on:
   push:
-    branches: [main]
+    branches: [main, feat/fastapi-livekit-architecture]
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
-  web:
+  backend:
+    name: Backend Lint, Type & Real-Postgres Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: vachaspati_test
+          POSTGRES_USER: vachaspati
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ENV: test
+      DATABASE_URL: postgresql://vachaspati:ci_test_password@127.0.0.1:5432/vachaspati_test
+      DATABASE_SSL_MODE: disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+      ADMIN_MFA_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      INTERNAL_SERVICE_TOKEN: "ci-internal-service-token-at-least-32-chars"
+      RAZORPAY_WEBHOOK_SECRET: "ci-webhook-secret-value-for-hmac-tests"
+      RAZORPAY_KEY_ID: "rzp_test_ci_placeholder"
+      RAZORPAY_KEY_SECRET: "ci_razorpay_secret_placeholder"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --upgrade pip && pip install -e "./backend[dev]"
+      - run: ruff check backend/app backend/tests
+      - run: python scripts/bootstrap_db.py
+      - run: alembic -c backend/alembic.ini stamp 0001_baseline && alembic -c backend/alembic.ini upgrade head
+      - run: python scripts/verify_db_integrity.py
+      - run: pytest backend/tests --cov=backend/app --cov-report=term-missing
+
+  voice-engine:
+    name: Voice Engine Lint & Pipeline Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e "./voice-engine[dev]"
+      - run: ruff check voice-engine/app voice-engine/tests
+      - run: pytest voice-engine/tests
+
+  frontend:
+    name: Frontend Typecheck, Unit Tests & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - run: npm install --no-audit --no-fund
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend install --no-audit --no-fund
       - run: node --experimental-strip-types --test tests/openrouter-fallbacks.test.mjs
-      - run: npm run typecheck
-      - run: npm run build
-      - run: node --check public/widget.js
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix frontend run build
+      - run: node --check frontend/public/widget.js
       - run: node --check worker/server.mjs
+
+  security-scan:
+    name: Basic Secret & Dependency Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
