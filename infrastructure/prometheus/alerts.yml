@@ -1,0 +1,37 @@
+groups:
+  - name: vachaspati_alerts
+    rules:
+      - alert: HighControlPlaneErrorRate
+        expr: |
+          sum(rate(vachaspati_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(vachaspati_http_requests_total[5m])), 1) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Control plane HTTP 5xx rate above 5%"
+
+      - alert: HighControlPlaneLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum(rate(vachaspati_http_request_duration_seconds_bucket[5m])) by (le)) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Control plane p95 latency exceeded 500ms"
+
+      - alert: RazorpayWebhookFailures
+        expr: increase(vachaspati_payment_webhooks_total{outcome="invalid_signature"}[15m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated invalid Razorpay webhook signatures detected"
+
+      - alert: OpenRouterFailuresSpike
+        expr: sum(rate(vachaspati_provider_failures_total{provider="openrouter"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated OpenRouter provider failure rate"

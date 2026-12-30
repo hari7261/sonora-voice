@@ -1,5 +1,7 @@
 node_modules/
+frontend/node_modules/
 .next/
+frontend/.next/
 out/
 *.tsbuildinfo
 .env
@@ -9,3 +11,15 @@ out/
 *.log
 worker/models/
 worker/.env
+models/
+.venv/
+backend/.venv/
+voice-engine/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/

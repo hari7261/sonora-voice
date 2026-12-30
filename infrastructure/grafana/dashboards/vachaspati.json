@@ -1,0 +1,47 @@
+{
+  "title": "Vachaspati AI — Control Plane & Voice Operations",
+  "uid": "vachaspati-ops-v2",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "API Request Rate (req/s)",
+      "targets": [{ "expr": "sum(rate(vachaspati_http_requests_total[1m])) by (status)" }],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "API Latency p50 / p95 / p99 (s)",
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(vachaspati_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum(rate(vachaspati_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum(rate(vachaspati_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p99" }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Voice Sessions",
+      "targets": [{ "expr": "vachaspati_active_voice_sessions" }],
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 8 }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Credit Reservations by Outcome",
+      "targets": [{ "expr": "sum(rate(vachaspati_credit_reservations_total[5m])) by (capability, outcome)" }],
+      "gridPos": { "h": 6, "w": 10, "x": 6, "y": 8 }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Provider Failures",
+      "targets": [{ "expr": "sum(rate(vachaspati_provider_failures_total[5m])) by (provider, reason)" }],
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 8 }
+    }
+  ]
+}

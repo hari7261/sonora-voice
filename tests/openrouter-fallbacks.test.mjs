@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
  extractFreeTextModels,arrangeFallbacks,isFreeTextChatModel,isOpenRouterModelId,
  chunkModelFailoverBatches,sanitizeAssistantText,normalizeChatHistory,buildAgentSystemPrompt
-} from '../lib/openrouter-free-utils.ts';
+} from '../frontend/lib/openrouter-free-utils.ts';
 const free=(id,extra={})=>({
  id,name:id,context_length:131072,
  architecture:{input_modalities:['text'],output_modalities:['text']},

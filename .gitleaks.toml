@@ -1,0 +1,11 @@
+title = "Vachaspati AI gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow documented placeholder templates and synthetic redaction unit-test fixtures"
+paths = [
+  '''^\.env\.example$''',
+  '''^backend/tests/test_security_and_crypto\.py$''',
+]
