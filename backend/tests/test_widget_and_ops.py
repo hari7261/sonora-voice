@@ -19,10 +19,12 @@ async def test_health_ready_metrics_and_security_headers(client: AsyncClient) ->
     assert ready.json()["postgres"] is True
 
     # Metrics requires internal service token when configured
+    from app.core.config import get_settings
+
     m_denied = await client.get("/metrics")
     assert m_denied.status_code == 401
     m_ok = await client.get(
-        "/metrics", headers={"X-Internal-Service-Token": "test-internal-service-token-32-chars-minimum"}
+        "/metrics", headers={"X-Internal-Service-Token": get_settings().internal_service_token}
     )
     assert m_ok.status_code == 200
     assert "vachaspati_http_requests_total" in m_ok.text

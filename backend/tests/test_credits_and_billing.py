@@ -50,8 +50,11 @@ async def _create_account(client: AsyncClient, origin: dict[str, str], email: st
     return str(aid)
 
 
-def _sign_webhook(raw_body: bytes, secret: str = "test_webhook_hmac_secret_123456") -> str:
-    return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+def _sign_webhook(raw_body: bytes, secret: str | None = None) -> str:
+    from app.core.config import get_settings
+
+    active = secret if secret is not None else get_settings().razorpay_webhook_secret
+    return hmac.new(active.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from collections.abc import AsyncIterator
 
 import pytest
@@ -18,16 +19,14 @@ os.environ.setdefault(
 )
 os.environ.setdefault("DATABASE_SSL_MODE", "disable")
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6379/0")
-os.environ.setdefault(
-    "ADMIN_MFA_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-)
-os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "test-internal-service-token-32-chars-minimum")
+os.environ.setdefault("ADMIN_MFA_ENCRYPTION_KEY", secrets.token_hex(32))
+os.environ.setdefault("INTERNAL_SERVICE_TOKEN", secrets.token_urlsafe(32))
 os.environ.setdefault("RAZORPAY_KEY_ID", "rzp_test_local_key")
-os.environ.setdefault("RAZORPAY_KEY_SECRET", "test_razorpay_secret_key")
-os.environ.setdefault("RAZORPAY_WEBHOOK_SECRET", "test_webhook_hmac_secret_123456")
+os.environ.setdefault("RAZORPAY_KEY_SECRET", secrets.token_urlsafe(24))
+os.environ.setdefault("RAZORPAY_WEBHOOK_SECRET", secrets.token_urlsafe(24))
 os.environ.setdefault("OPENROUTER_API_KEY", "sk-or-test-key-placeholder")
 os.environ.setdefault("SHERPA_INFERENCE_URL", "http://127.0.0.1:18080")
-os.environ.setdefault("SHERPA_WORKER_SECRET", "test-worker-secret-at-least-32-characters")
+os.environ.setdefault("SHERPA_WORKER_SECRET", secrets.token_urlsafe(32))
 
 import contextlib
 

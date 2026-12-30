@@ -40,16 +40,18 @@ jobs:
       DATABASE_URL: postgresql://vachaspati:ci_test_password@127.0.0.1:5432/vachaspati_test
       DATABASE_SSL_MODE: disable
       REDIS_URL: redis://127.0.0.1:6379/0
-      ADMIN_MFA_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-      INTERNAL_SERVICE_TOKEN: "ci-internal-service-token-at-least-32-chars"
-      RAZORPAY_WEBHOOK_SECRET: "ci-webhook-secret-value-for-hmac-tests"
       RAZORPAY_KEY_ID: "rzp_test_ci_placeholder"
-      RAZORPAY_KEY_SECRET: "ci_razorpay_secret_placeholder"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Generate ephemeral CI test secrets
+        run: |
+          echo "ADMIN_MFA_ENCRYPTION_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')" >> "$GITHUB_ENV"
+          echo "INTERNAL_SERVICE_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$GITHUB_ENV"
+          echo "RAZORPAY_KEY_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(24))')" >> "$GITHUB_ENV"
+          echo "RAZORPAY_WEBHOOK_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(24))')" >> "$GITHUB_ENV"
       - run: pip install --upgrade pip && pip install -e "./backend[dev]"
       - run: ruff check backend/app backend/tests
       - run: python scripts/bootstrap_db.py
