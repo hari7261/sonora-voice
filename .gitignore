@@ -9,8 +9,6 @@ out/
 !.env.example
 .DS_Store
 *.log
-worker/models/
-worker/.env
 models/
 .venv/
 backend/.venv/

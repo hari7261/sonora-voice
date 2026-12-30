@@ -13,7 +13,6 @@ sonora-voice/
 ├── supabase/          # Preserved historical SQL migrations (35 baseline tables in vachaspati_private)
 ├── scripts/           # Safe local DB bootstrap & read-only integrity verifier
 ├── tests/             # Shared fallback regression tests & Locust load tests
-├── worker/            # Legacy Node.js Sherpa-ONNX worker (preserved for rollback reference)
 ├── docs/              # Audit, target architecture, migration plan, API parity, security threat model, runbooks
 ├── docker-compose.yml # Reproducible local/staging multi-service stack
 └── .github/workflows/ # CI quality gates (backend, voice-engine, frontend, secret scan)
