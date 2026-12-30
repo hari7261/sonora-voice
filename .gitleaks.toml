@@ -3,7 +3,7 @@ title = "Vachaspati AI gitleaks configuration"
 [extend]
 useDefault = true
 
-[[allowlists]]
+[allowlist]
 description = "Allow documented placeholder templates and synthetic redaction unit-test fixtures"
 paths = [
   '''^\.env\.example$''',
