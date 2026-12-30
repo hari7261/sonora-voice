@@ -217,13 +217,6 @@ def verify_internal_token(supplied: str | None) -> bool:
     return hmac.compare_digest(configured.encode("utf-8"), supplied.encode("utf-8"))
 
 
-def verify_worker_secret(supplied: str | None) -> bool:
-    configured = get_settings().sherpa_worker_secret
-    if not configured or not supplied:
-        return False
-    return hmac.compare_digest(configured.encode("utf-8"), supplied.encode("utf-8"))
-
-
 def is_safe_external_url(url: str, *, allow_resolve: bool = True) -> tuple[bool, str]:
     """Reject non-HTTP(S) schemes and private/loopback/link-local/metadata IP targets."""
     try:
