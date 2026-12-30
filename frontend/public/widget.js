@@ -101,38 +101,132 @@ async function request(path,options){
  if(!res.ok){var data=await res.json().catch(function(){return {}});throw new Error(data.error||'Service unavailable');}
  return res;
 }
+function setVoiceState(next){
+ voiceState=next;
+ if(!subEl)return;
+ var labels={
+  idle:config&&config.voiceReady&&config.interactionMode!=='text'?'Voice & AI Assistant':'AI Assistant',
+  listening:'Listening…',
+  processing:'Thinking…',
+  speaking:'Speaking…',
+  error:'Connection issue'
+ };
+ subEl.textContent=labels[next]||labels.idle;
+}
+function stopPlaybackAndStream(){
+ if(activeAbort){try{activeAbort.abort();}catch(_){}activeAbort=null;}
+ if(speechAudio){try{speechAudio.pause();}catch(_){}speechAudio=null;}
+ if(recorder&&recorder.state==='recording'){try{recorder.stop();}catch(_){}}
+ if(stream){try{stream.getTracks().forEach(function(t){t.stop();});}catch(_){}stream=null;}
+ if(audioCtx){try{void audioCtx.close();}catch(_){}audioCtx=null;}
+ if(mic){mic.classList.remove('recording');setIcon(mic,ICONS.mic,18);}
+ setVoiceState('idle');
+}
+function appendStreaming(){
+ showChatView();
+ var wrap=node('div','vch-row vch-row-agent');
+ var message=node('div','vch-msg vch-agent','');
+ wrap.appendChild(message);
+ log.appendChild(wrap);
+ body.scrollTop=body.scrollHeight;
+ return {wrap:wrap,message:message};
+}
+function attachReplay(wrap,text){
+ if(!config||!config.voiceReady||!text)return;
+ var replay=node('button','vch-replay');
+ replay.type='button';
+ replay.title='Play voice';
+ replay.setAttribute('aria-label','Play voice reply');
+ setIcon(replay,ICONS.speakerOn,14);
+ replay.onclick=function(){void playSpeech(text);};
+ wrap.appendChild(replay);
+}
 async function playSpeech(text){
  if(!config||!config.voiceReady||!text)return;
  if(speechAudio){speechAudio.pause();speechAudio=null;}
+ setVoiceState('speaking');
  var audio=await request('/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:text})});
  var blob=await audio.blob(),url=URL.createObjectURL(blob);
  speechAudio=new Audio(url);
- speechAudio.onended=function(){URL.revokeObjectURL(url);};
- speechAudio.onerror=function(){URL.revokeObjectURL(url);};
+ speechAudio.onended=function(){URL.revokeObjectURL(url);setVoiceState('idle');};
+ speechAudio.onerror=function(){URL.revokeObjectURL(url);setVoiceState('idle');};
  await speechAudio.play();
+}
+async function streamChat(text,signal){
+ var res=await fetch(api+'/chat/stream',{
+  method:'POST',
+  headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({text:text,sessionToken:token}),
+  signal:signal
+ });
+ if(!res.ok||!res.body||!res.headers.get('content-type')||res.headers.get('content-type').indexOf('text/event-stream')===-1){
+  throw new Error('STREAM_UNAVAILABLE');
+ }
+ var reader=res.body.getReader();
+ var decoder=new TextDecoder();
+ var buffer='';
+ var full='';
+ var slot=null;
+ while(true){
+  var part=await reader.read();
+  if(part.done)break;
+  buffer+=decoder.decode(part.value,{stream:true});
+  var lines=buffer.split('\n');
+  buffer=lines.pop()||'';
+  for(var i=0;i<lines.length;i++){
+   var line=lines[i].trim();
+   if(line.indexOf('data:')!==0)continue;
+   var raw=line.slice(5).trim();
+   if(!raw)continue;
+   var ev;
+   try{ev=JSON.parse(raw);}catch(_){continue;}
+   if(ev.type==='meta'&&ev.sessionToken){token=ev.sessionToken;}
+   else if(ev.type==='delta'&&typeof ev.text==='string'){
+    if(!slot){showTyping(false);slot=appendStreaming();}
+    full+=ev.text;
+    slot.message.textContent=full;
+    body.scrollTop=body.scrollHeight;
+   }else if(ev.type==='error'){
+    throw new Error(ev.error||'Stream interrupted');
+   }
+  }
+ }
+ if(!full.trim())throw new Error('STREAM_EMPTY');
+ if(slot)attachReplay(slot.wrap,full);
+ return full;
 }
 async function sendText(text,withVoice){
  if(busy||!text.trim())return;
  setBusy(true);
+ setVoiceState('processing');
  try{
   if(speechAudio){speechAudio.pause();speechAudio=null;}
+  if(activeAbort){try{activeAbort.abort();}catch(_){}}
+  activeAbort=typeof AbortController!=='undefined'?new AbortController():null;
   append('user',text);
   showTyping(true,'Thinking…');
-  var result=await (await request('/chat',{method:'POST',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({text:text,sessionToken:token})})).json();
-  token=result.sessionToken;
-  showTyping(false);
-  append('agent',result.text);
-  if((withVoice||voiceOut)&&config&&config.voiceReady&&config.interactionMode!=='text'){
-   try{await playSpeech(result.text);}catch(e){showError(e);}
+  var finalText='';
+  try{
+   finalText=await streamChat(text,activeAbort?activeAbort.signal:undefined);
+  }catch(streamErr){
+   if(streamErr&&streamErr.name==='AbortError')return;
+   var result=await (await request('/chat',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:text,sessionToken:token})})).json();
+   token=result.sessionToken;
+   finalText=result.text||'';
+   showTyping(false);
+   append('agent',finalText);
   }
- }catch(e){showTyping(false);showError(e);}
- finally{setBusy(false);if(opened&&input)input.focus();}
+  if((withVoice||voiceOut)&&config&&config.voiceReady&&config.interactionMode!=='text'){
+   try{await playSpeech(finalText);}catch(e){showError(e);setVoiceState('error');}
+  }else{setVoiceState('idle');}
+ }catch(e){showTyping(false);showError(e);setVoiceState('error');}
+ finally{activeAbort=null;setBusy(false);if(opened&&input)input.focus();}
 }
 function resetChat(){
  if(busy)return;
- if(speechAudio){speechAudio.pause();speechAudio=null;}
+ stopPlaybackAndStream();
  token=undefined;
  log.textContent='';
  log.style.display='none';
@@ -173,31 +267,33 @@ async function toggleMic(){
   recorder=new MediaRecorder(stream);
   var chunks=[];
   recorder.ondataavailable=function(event){if(event.data.size>0)chunks.push(event.data);};
-  recorder.onstop=async function(){
-   stream.getTracks().forEach(function(t){t.stop();});stream=null;
+   recorder.onstop=async function(){
+   if(stream){stream.getTracks().forEach(function(t){t.stop();});stream=null;}
    mic.classList.remove('recording');
    setIcon(mic,ICONS.mic,18);
    mic.setAttribute('aria-label','Start voice recording');
    setBusy(true);
+   setVoiceState('processing');
    showTyping(true,'Transcribing…');
    try{
     var blob=new Blob(chunks,{type:recorder.mimeType});
-    var ctx=new (window.AudioContext||window.webkitAudioContext)();
-    var decoded=await ctx.decodeAudioData(await blob.arrayBuffer());
-    var wav=await toWav(decoded);await ctx.close();
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    var decoded=await audioCtx.decodeAudioData(await blob.arrayBuffer());
+    var wav=await toWav(decoded);await audioCtx.close();audioCtx=null;
     var form=new FormData();form.append('file',wav,'voice.wav');
     var res=await request('/transcribe',{method:'POST',body:form});
     var text=(await res.json()).text;
     showTyping(false);
     setBusy(false);
     await sendText(text,true);
-   }catch(e){showTyping(false);showError(e);setBusy(false);}
+   }catch(e){showTyping(false);showError(e);setVoiceState('error');setBusy(false);}
   };
   recorder.start();
+  setVoiceState('listening');
   mic.classList.add('recording');
   setIcon(mic,ICONS.stop,15);
   mic.setAttribute('aria-label','Stop recording and send');
- }catch(e){showError(e);}
+ }catch(e){setVoiceState('error');showError(e);}
 }
 function mount(){
  var host=node('div','');host.id='vachaspati-'+id;

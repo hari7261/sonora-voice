@@ -188,6 +188,42 @@ async def create_voice_session(
         ttl_seconds=settings.voice_token_ttl_seconds,
     )
 
+    worker_dispatched = False
+    if settings.voice_worker_url and (settings.internal_service_token or settings.sherpa_worker_secret):
+        import httpx
+
+        from app.providers.openrouter_utils import build_agent_system_prompt
+
+        headers = {}
+        if settings.internal_service_token:
+            headers["X-Internal-Service-Token"] = settings.internal_service_token
+        elif settings.sherpa_worker_secret:
+            headers["X-Worker-Secret"] = settings.sherpa_worker_secret
+        try:
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                dispatch_resp = await client.post(
+                    f"{settings.voice_worker_url}/sessions/join",
+                    headers=headers,
+                    json={
+                        "session_id": session_id,
+                        "agent_id": agent["id"],
+                        "room_name": room_name,
+                        "model": agent.get("llm_model") or settings.openrouter_default_model,
+                        "language": agent.get("language_code") or "en",
+                        "voice": agent.get("voice_id") or "default",
+                        "system_prompt": build_agent_system_prompt(
+                            name=agent.get("name") or "",
+                            instructions=agent.get("instructions") or "",
+                            greeting=agent.get("greeting") or "",
+                            voice_mode=True,
+                        ),
+                        "max_duration_seconds": settings.voice_session_max_seconds,
+                    },
+                )
+                worker_dispatched = dispatch_resp.status_code in (200, 202)
+        except httpx.HTTPError:
+            worker_dispatched = False
+
     return JSONResponse(
         {
             "sessionId": session_id,
@@ -197,6 +233,7 @@ async def create_voice_session(
             "conversationId": conv_id,
             "sessionToken": conv_token,
             "maxDurationSeconds": settings.voice_session_max_seconds,
+            "workerDispatched": worker_dispatched,
         },
         status_code=201,
         headers=cors_headers,
