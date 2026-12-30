@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 
-import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
@@ -12,6 +12,11 @@ from pydantic import BaseModel
 
 from app.config import get_voice_settings
 from app.model_registry import list_registry_dicts
+from app.orchestration.livekit_worker import (
+    JoinRoomRequest,
+    LiveKitSessionRunner,
+    post_control_plane,
+)
 from app.orchestration.pipeline import pipecat_available
 from app.providers.adapters import (
     FasterWhisperASRAdapter,
@@ -34,6 +39,7 @@ whisper_asr = FasterWhisperASRAdapter()
 sherpa_asr = SherpaOnnxASRAdapter()
 kokoro_tts = KokoroTTSAdapter()
 openrouter_llm = OpenRouterStreamingLLM()
+_active_runners: dict[str, tuple[LiveKitSessionRunner, asyncio.Task[str]]] = {}
 
 app = FastAPI(title="Vāchaspati AI Voice Engine", version="2.0.0")
 
@@ -41,23 +47,34 @@ app = FastAPI(title="Vāchaspati AI Voice Engine", version="2.0.0")
 def _authorized(request: Request) -> bool:
     secret = settings.sherpa_worker_secret
     supplied = request.headers.get("x-worker-secret", "")
-    if not secret or len(secret) < 24 or not supplied:
-        return False
-    return hmac.compare_digest(secret.encode("utf-8"), supplied.encode("utf-8"))
+    if secret and len(secret) >= 24 and supplied and hmac.compare_digest(secret.encode("utf-8"), supplied.encode("utf-8")):
+        return True
+    internal = settings.internal_service_token
+    supplied_internal = request.headers.get("x-internal-service-token", "")
+    return bool(
+        internal
+        and supplied_internal
+        and hmac.compare_digest(internal.encode("utf-8"), supplied_internal.encode("utf-8"))
+    )
 
 
 async def report_session_meter(session_id: str, payload: dict[str, object]) -> None:
-    if not settings.control_plane_url or not settings.internal_service_token:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            await client.post(
-                f"{settings.control_plane_url.rstrip('/')}/api/v1/voice/sessions/{session_id}/meter",
-                headers={"X-Internal-Service-Token": settings.internal_service_token},
-                json=payload,
-            )
-    except httpx.HTTPError as exc:
-        print(f"voice_meter_callback_failed session_id={session_id} err={exc}")
+    await post_control_plane(settings, f"/api/v1/voice/sessions/{session_id}/meter", payload)
+
+
+async def report_session_end(session_id: str, payload: dict[str, object]) -> None:
+    await post_control_plane(settings, f"/api/v1/voice/sessions/{session_id}/end", payload)
+
+
+class JoinSessionBody(BaseModel):
+    session_id: str
+    agent_id: str
+    room_name: str
+    model: str = ""
+    language: str = "en"
+    voice: str = "default"
+    system_prompt: str = "You are a helpful voice assistant."
+    max_duration_seconds: int = 900
 
 
 @app.get("/health")
@@ -74,9 +91,82 @@ async def health() -> JSONResponse:
             "asr": asr_ready,
             "tts": tts_ready,
             "llm": openrouter_llm.is_available(),
+            "active_sessions": len(_active_runners),
             "max_concurrent_sessions": settings.max_concurrent_sessions,
         }
     )
+
+
+@app.get("/sessions")
+async def list_sessions(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    return JSONResponse(
+        {
+            "active_count": len(_active_runners),
+            "max_concurrent_sessions": settings.max_concurrent_sessions,
+            "session_ids": list(_active_runners.keys()),
+        }
+    )
+
+
+@app.post("/sessions/join")
+async def join_session(body: JoinSessionBody, request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    if not (settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret):
+        return JSONResponse({"error": "LiveKit transport is not configured"}, status_code=503)
+    asr = whisper_asr if whisper_asr.is_available() else (sherpa_asr if sherpa_asr.is_available() else None)
+    if asr is None or not kokoro_tts.is_available() or not openrouter_llm.is_available():
+        return JSONResponse({"error": "Real-time voice models or LLM credentials are not configured"}, status_code=503)
+    if body.session_id in _active_runners:
+        return JSONResponse({"ok": True, "already_joined": True})
+    if len(_active_runners) >= settings.max_concurrent_sessions:
+        return JSONResponse({"error": "Voice worker capacity reached"}, status_code=429)
+
+    runner = LiveKitSessionRunner(
+        JoinRoomRequest(
+            session_id=body.session_id,
+            agent_id=body.agent_id,
+            room_name=body.room_name,
+            model=body.model or settings.openrouter_default_model,
+            language=body.language,
+            voice=body.voice,
+            system_prompt=body.system_prompt,
+            max_duration_seconds=body.max_duration_seconds,
+        ),
+        settings,
+        vad_adapter,
+        asr,
+        openrouter_llm,
+        kokoro_tts,
+        on_meter=report_session_meter,
+        on_end=report_session_end,
+    )
+
+    async def _run_and_cleanup() -> str:
+        ACTIVE_SESSIONS.inc()
+        try:
+            return await runner.run()
+        finally:
+            _active_runners.pop(body.session_id, None)
+            ACTIVE_SESSIONS.dec()
+
+    task = asyncio.create_task(_run_and_cleanup())
+    _active_runners[body.session_id] = (runner, task)
+    return JSONResponse({"ok": True, "session_id": body.session_id, "room_name": body.room_name}, status_code=202)
+
+
+@app.post("/sessions/{session_id}/stop")
+async def stop_session(session_id: str, request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    entry = _active_runners.get(session_id)
+    if not entry:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
+    runner, _task = entry
+    await runner.stop()
+    return JSONResponse({"ok": True})
 
 
 @app.get("/models")

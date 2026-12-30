@@ -2,6 +2,16 @@
 
 All notable changes to **Vāchaspati AI** (`sonora-voice`) are documented in this file.
 
+## [2.0.0-rc.2] — 2026-12-30
+
+### Added
+- **LiveKit Room-Worker Entrypoint (`voice-engine/app/orchestration/livekit_worker.py`):** Connects real LiveKit audio tracks and reliable data channels (`interrupt` barge-in, transcripts, state updates) to `VoiceTurnOrchestrator`, with periodic `/meter` and final `/end` control-plane callbacks.
+- **Voice Engine Session Dispatch Endpoints:** Added `GET /sessions`, `POST /sessions/join`, and `POST /sessions/{session_id}/stop` in `voice-engine/app/main.py` with dual service authentication and concurrency enforcement; wired automatic worker dispatch from `backend/app/voice/router.py`.
+- **Widget SSE Token Streaming (`frontend/public/widget.js`):** Added real `/chat/stream` Server-Sent Events streaming with automatic fallback to `/chat`, restored missing `setVoiceState` and `stopPlaybackAndStream` helpers, and added audio context/stream cleanup on cancel/close.
+- **Playwright E2E Suite (`tests/e2e/`):** Added `playwright.config.ts`, `platform.spec.ts`, and `README.md` covering public routes, widget script integrity, auth/agent/key/support/logout, superadmin redirect, and cross-tenant isolation, honestly gated behind `RUN_E2E=1`, `RUN_LIVE_VOICE_E2E=1`, and `RUN_RAZORPAY_TEST_E2E=1`.
+- **Expanded Backend & Voice Test Coverage:** Added `backend/tests/test_providers_runtime_and_tasks.py`, `backend/tests/test_coverage_deep.py`, `backend/tests/test_coverage_target.py`, and `voice-engine/tests/test_livekit_worker.py`. Configured `[tool.coverage.run] core = "sysmon"` in `backend/pyproject.toml` so async SQLAlchemy greenlet switches are tracked accurately. Backend coverage reached **85.3% (45/45 passed)**; voice engine reached **8/8 passed**.
+- **Updated `SUPERADMIN.md`:** Aligned documentation with the FastAPI control plane, Alembic migrations, Voice Engine, Redis, `public_visible` incident isolation, redacted audit logs, and composite rate-limit keys.
+
 ## [2.0.0-rc.1] — 2026-12-29
 
 ### Added
