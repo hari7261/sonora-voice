@@ -30,8 +30,6 @@ export default function DocsPage() {
             <tbody className="divide-y">
               <tr><td className="px-4 py-2 font-mono">GET / POST</td><td className="px-4 py-2 font-mono">/api/v1/agents</td><td className="px-4 py-2">agents:read / agents:write</td></tr>
               <tr><td className="px-4 py-2 font-mono">GET / PATCH / DELETE</td><td className="px-4 py-2 font-mono">/api/v1/agents/:id</td><td className="px-4 py-2">agents:read / agents:write</td></tr>
-              <tr><td className="px-4 py-2 font-mono">POST</td><td className="px-4 py-2 font-mono">/api/v1/agents/:id/chat</td><td className="px-4 py-2">Approved origin</td></tr>
-              <tr><td className="px-4 py-2 font-mono">POST</td><td className="px-4 py-2 font-mono">/api/v1/agents/:id/chat/stream</td><td className="px-4 py-2">Approved origin (SSE)</td></tr>
               <tr><td className="px-4 py-2 font-mono">POST</td><td className="px-4 py-2 font-mono">/api/v1/agents/:id/voice/session</td><td className="px-4 py-2">Approved origin / session (LiveKit)</td></tr>
               <tr><td className="px-4 py-2 font-mono">POST</td><td className="px-4 py-2 font-mono">/api/v1/audio/transcriptions</td><td className="px-4 py-2">audio:write (PCM16 WAV)</td></tr>
               <tr><td className="px-4 py-2 font-mono">POST</td><td className="px-4 py-2 font-mono">/api/v1/audio/speech</td><td className="px-4 py-2">audio:write</td></tr>

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hmac
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import get_voice_settings
 from app.model_registry import list_registry_dicts
@@ -73,6 +74,10 @@ class JoinSessionBody(BaseModel):
     model: str = ""
     language: str = "en"
     voice: str = "default"
+    speed: float = Field(default=1, ge=0.8, le=1.2)
+    interrupt: bool = True
+    silence_ms: int = Field(default=550, ge=350, le=1500)
+    greeting: str = Field(default="", max_length=300)
     system_prompt: str = "You are a helpful voice assistant."
     max_duration_seconds: int = 900
 
@@ -124,6 +129,8 @@ async def join_session(body: JoinSessionBody, request: Request) -> JSONResponse:
     if len(_active_runners) >= settings.max_concurrent_sessions:
         return JSONResponse({"error": "Voice worker capacity reached"}, status_code=429)
 
+    speaker = copy.copy(kokoro_tts)
+    speaker.speed = body.speed
     runner = LiveKitSessionRunner(
         JoinRoomRequest(
             session_id=body.session_id,
@@ -133,13 +140,16 @@ async def join_session(body: JoinSessionBody, request: Request) -> JSONResponse:
             language=body.language,
             voice=body.voice,
             system_prompt=body.system_prompt,
+            greeting=body.greeting,
+            interrupt=body.interrupt,
+            silence_ms=body.silence_ms,
             max_duration_seconds=body.max_duration_seconds,
         ),
         settings,
         vad_adapter,
         asr,
         openrouter_llm,
-        kokoro_tts,
+        speaker,
         on_meter=report_session_meter,
         on_end=report_session_end,
     )
@@ -218,6 +228,7 @@ async def transcribe(request: Request) -> JSONResponse:
 class SynthesizeBody(BaseModel):
     text: str = ""
     voice: str = "default"
+    speed: float = Field(default=1, ge=0.8, le=1.2)
     language: str = "en"
 
 
@@ -234,7 +245,7 @@ async def synthesize(body: SynthesizeBody, request: Request) -> Response:
     try:
         pcm_parts: list[bytes] = []
         sample_rate = 24000
-        async for chunk in kokoro_tts.synthesize_stream(text_in, body.voice, body.language):
+        async for chunk in kokoro_tts.synthesize_stream(text_in, body.voice, body.language, speed=body.speed):
             sample_rate = chunk.sample_rate
             pcm_parts.append(chunk.pcm16)
         wav = pcm16_to_wav(b"".join(pcm_parts), sample_rate, channels=1)

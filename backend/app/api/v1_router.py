@@ -122,8 +122,8 @@ async def v1_create_agent(
         await db.execute(
             text(
                 f"""
-                INSERT INTO {SCHEMA}.vachaspati_agents (account_id, name, instructions, llm_model, language_code, status)
-                VALUES (:aid, :name, :inst, :model, :lang, 'draft')
+                INSERT INTO {SCHEMA}.vachaspati_agents (account_id, name, instructions, llm_model, language_code, interaction_mode, status)
+                VALUES (:aid, :name, :inst, :model, :lang, 'voice', 'draft')
                 RETURNING id::text
                 """
             ),
@@ -202,7 +202,7 @@ async def v1_update_agent(
         ).first()
         if not existing:
             raise NotFoundError("Agent not found")
-        if "voice" in existing[0] and not (settings.voice_ready or settings.livekit_configured):
+        if "voice" in existing[0] and not settings.calls_configured:
             raise ServiceUnavailableError("Speech worker is not configured")
         dcount = int(
             (
@@ -374,7 +374,7 @@ async def widget_config(agent_id: str, request: Request, db: AsyncSession = Depe
             "interactionMode": agent.get("interaction_mode") or "voice-text",
             "language": agent.get("language_code") or "en",
             "voiceReady": settings.voice_ready,
-            "realtimeReady": settings.livekit_configured,
+            "realtimeReady": settings.calls_configured,
         },
         headers=headers,
     )
@@ -386,6 +386,8 @@ async def widget_chat(
 ) -> JSONResponse:
     # SEC-06 FIX: validate access FIRST; never reflect untrusted Origin on error.
     agent, headers = await _widget_access(request, db, agent_id)
+    if agent.get("interaction_mode") == "voice":
+        return JSONResponse({"error": "Start a voice call instead"}, 403, headers=headers)
     if not await _widget_throttle(request, db, agent_id):
         return JSONResponse({"error": "Too many requests"}, status_code=429, headers=headers)
     try:
@@ -400,6 +402,8 @@ async def widget_chat_stream(
     agent_id: str, body: WidgetChatBody, request: Request, db: AsyncSession = Depends(get_db)
 ) -> Response:
     agent, headers = await _widget_access(request, db, agent_id)
+    if agent.get("interaction_mode") == "voice":
+        return JSONResponse({"error": "Start a voice call instead"}, 403, headers=headers)
     if not await _widget_throttle(request, db, agent_id):
         return JSONResponse({"error": "Too many requests"}, status_code=429, headers=headers)
     conv_id, active_token, gen = await agent_chat_stream(db, agent, body.text, body.sessionToken)

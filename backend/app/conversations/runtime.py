@@ -36,7 +36,7 @@ async def get_account_agent(db: AsyncSession, account_id: str, agent_id: str) ->
             text(
                 f"""
                 SELECT id::text, account_id::text, name, avatar_emoji, instructions, status,
-                       language_code, voice_id, llm_model, greeting, accent_color, interaction_mode
+                       language_code, voice_id, call_preferences, llm_model, greeting, accent_color, interaction_mode
                 FROM {SCHEMA}.vachaspati_agents
                 WHERE account_id = :aid AND id = :id
                 LIMIT 1
@@ -54,7 +54,7 @@ async def get_public_agent(db: AsyncSession, agent_id: str, origin: str) -> dict
             text(
                 f"""
                 SELECT a.id::text, a.account_id::text, a.name, a.avatar_emoji, a.instructions,
-                       a.greeting, a.llm_model, a.status, a.language_code, a.voice_id,
+                       a.greeting, a.llm_model, a.status, a.language_code, a.voice_id, a.call_preferences,
                        a.accent_color, a.interaction_mode,
                        ARRAY(SELECT domain FROM {SCHEMA}.vachaspati_agent_domains WHERE agent_id = a.id) AS domains
                 FROM {SCHEMA}.vachaspati_agents a
