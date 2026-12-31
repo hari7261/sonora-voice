@@ -50,6 +50,7 @@ class VoiceSessionContext:
     language: str = "en"
     voice: str = "default"
     system_prompt: str = "You are a helpful voice assistant."
+    allow_interrupt: bool = True
     max_queue_frames: int = 150
     max_duration_seconds: int = 900
     silence_timeout_seconds: int = 45
@@ -119,6 +120,18 @@ class VoiceTurnOrchestrator:
             self.metrics.interruption_count += 1
             await self._set_state(SessionState.INTERRUPTED)
 
+    def greet(self, message: str) -> None:
+        if not message.strip() or self._active_turn_task or self._in_speech:
+            return
+
+        async def opening() -> None:
+            await self._speak_chunk(message, time.monotonic(), False)
+            self.ctx.history.append({"role": "assistant", "content": message})
+            await self._on_transcript("assistant", message, True)
+            await self._set_state(SessionState.IDLE)
+
+        self._active_turn_task = asyncio.create_task(opening())
+
     async def process_frame(self, pcm16_frame: bytes) -> None:
         if time.monotonic() - self._started_at > self.ctx.max_duration_seconds:
             await self.close()
@@ -129,6 +142,8 @@ class VoiceTurnOrchestrator:
         if prob >= 0.5:
             # User started speaking: trigger barge-in if agent is currently thinking/speaking.
             if self.state in (SessionState.SPEAKING, SessionState.THINKING):
+                if not self.ctx.allow_interrupt:
+                    return
                 await self.interrupt()
             if not self._in_speech:
                 self._in_speech = True

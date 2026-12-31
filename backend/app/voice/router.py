@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import (
     WorkspaceContext,
     require_internal_service,
+    require_safe_origin,
     require_workspace,
     workspace_roles,
 )
@@ -111,34 +112,37 @@ async def create_voice_session(
     if not valid_uuid(agent_id):
         raise AppError("Invalid agent ID", 400)
     settings = get_settings()
-    if not settings.livekit_configured:
+    if not settings.calls_configured:
         raise ServiceUnavailableError("Real-time LiveKit voice transport is not configured")
 
     origin = request.headers.get("origin")
     agent: dict[str, Any] | None = None
     cors_headers: dict[str, str] = {"Cache-Control": "no-store"}
 
-    # Allow authenticated workspace console testing OR approved widget origin.
-    try:
+    if request.cookies.get(settings.session_cookie_name):
+        require_safe_origin(request)
         ws = await require_workspace(request, db, roles=("owner", "admin", "developer"))
         agent = await get_account_agent(db, ws.account_id, agent_id)
-    except Exception:
-        if origin:
-            agent = await get_public_agent(db, agent_id, origin)
-            if agent:
-                cors_headers = {
-                    "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Methods": "POST, OPTIONS",
-                    "Access-Control-Allow-Headers": "Content-Type",
-                    "Vary": "Origin",
-                    "Cache-Control": "no-store",
-                }
+    elif origin:
+        from app.api.v1_router import _widget_cors, _widget_throttle
+
+        agent = await get_public_agent(db, agent_id, origin)
+        if agent:
+            cors_headers = _widget_cors(origin)
+            if not await _widget_throttle(request, db, agent_id):
+                return JSONResponse({"error": "Try again in one minute"}, 429, headers=cors_headers)
 
     if not agent:
         raise ForbiddenError("Agent unavailable for real-time voice on this origin")
     if "voice" not in str(agent.get("interaction_mode") or ""):
         raise ForbiddenError("Voice is disabled for this agent")
 
+    prefs = agent.get("call_preferences") or {}
+    context = "\n".join(filter(None, [
+        "Reply in Hindi." if agent.get("language_code") == "hi" else "Reply in English.",
+        prefs.get("business"), agent.get("instructions"), prefs.get("knowledge"),
+        "Speak naturally in short turns. Never claim an action succeeded without confirmation.",
+    ]))
     conv_id, conv_token = await resolve_conversation(db, agent["id"], body.sessionToken)
     reservation = await reserve_credits(db, agent["account_id"], "agent", 1, ttl_minutes=15)
 
@@ -211,9 +215,13 @@ async def create_voice_session(
                         "model": agent.get("llm_model") or settings.openrouter_default_model,
                         "language": agent.get("language_code") or "en",
                         "voice": agent.get("voice_id") or "default",
+                        "greeting": agent.get("greeting") or "",
+                        "speed": prefs.get("speed", 1.0),
+                        "interrupt": prefs.get("interrupt", True),
+                        "silence_ms": prefs.get("silenceMs", 550),
                         "system_prompt": build_agent_system_prompt(
                             name=agent.get("name") or "",
-                            instructions=agent.get("instructions") or "",
+                            instructions=context,
                             greeting=agent.get("greeting") or "",
                             voice_mode=True,
                         ),
@@ -223,6 +231,10 @@ async def create_voice_session(
                 worker_dispatched = dispatch_resp.status_code in (200, 202)
         except httpx.HTTPError:
             worker_dispatched = False
+
+    if not worker_dispatched:
+        await end_voice_session(session_id, EndSessionBody(failed=True, end_reason="dispatch_failed"), db)
+        return JSONResponse({"error": "Voice engine unavailable. Try again later."}, 503, headers=cors_headers)
 
     return JSONResponse(
         {
@@ -264,7 +276,7 @@ async def meter_voice_session(
                 asr_provider = COALESCE(:asrp, asr_provider),
                 tts_provider = COALESCE(:ttsp, tts_provider),
                 llm_model = COALESCE(:lmodel, llm_model)
-            WHERE id = :sid
+            WHERE id = :sid AND status IN ('created', 'active')
             RETURNING id
             """
         ),
@@ -331,8 +343,6 @@ async def end_voice_session(
             text(f"UPDATE {SCHEMA}.vachaspati_conversations SET ended_at = now() WHERE id = :cid AND ended_at IS NULL"),
             {"cid": row["conversation_id"]},
         )
-    await db.commit()
-
     if row["reservation_request_id"]:
         await finish_usage(
             db,
@@ -345,5 +355,7 @@ async def end_voice_session(
             provider_model_id=None,
             failure_reason=body.end_reason if body.failed else None,
         )
+    else:
+        await db.commit()
     ACTIVE_VOICE_SESSIONS.dec()
     return JSONResponse({"ok": True, "status": final_status, "duration_seconds": final_duration})

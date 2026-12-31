@@ -120,6 +120,10 @@ class Settings(BaseSettings):
         return bool(self.voice_worker_url and self.sherpa_worker_secret)
 
     @property
+    def calls_configured(self) -> bool:
+        return bool(self.livekit_configured and self.voice_worker_url and self.internal_service_token)
+
+    @property
     def livekit_configured(self) -> bool:
         return bool(self.livekit_url and self.livekit_api_key and self.livekit_api_secret)
 

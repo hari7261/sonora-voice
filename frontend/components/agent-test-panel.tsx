@@ -1,463 +1,606 @@
 "use client";
-
-import * as React from "react";
-import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import {
-  AlertCircleIcon,
-  MicIcon,
-  RotateCcwIcon,
-  SendIcon,
-  SquareIcon,
-  Volume2Icon,
-  VolumeXIcon,
-} from "lucide-react";
-import { cn } from "cn";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import React, { useEffect, useRef, useState } from "react";
+import Script from "next/script";
+import { Play, Pause, Check, Mic, AudioLines } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
-import { Spinner } from "@/components/ui/spinner";
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 
-type ChatMessage = {
-  id: string;
-  role: "user" | "agent";
-  text: string;
+export const defaults = {
+  business: "",
+  purpose: "Receptionist",
+  speed: 1,
+  silenceMs: 550,
+  interrupt: true,
+  knowledge: "",
 };
-
-async function encodeWav16kMono(buffer: AudioBuffer): Promise<Blob> {
-  const rate = 16000;
-  const offline = new OfflineAudioContext(
-    1,
-    Math.max(1, Math.ceil(buffer.duration * rate)),
-    rate,
-  );
-  const mono = offline.createBuffer(1, buffer.length, buffer.sampleRate);
-  const target = mono.getChannelData(0);
-  for (let i = 0; i < buffer.length; i++) {
-    let sum = 0;
-    for (let c = 0; c < buffer.numberOfChannels; c++) {
-      sum += buffer.getChannelData(c)[i];
+type Pref = typeof defaults;
+const templates: Record<string, string> = {
+  Receptionist:
+    "Greet callers warmly. Ask what they need, answer using the business information and collect a callback request if needed.",
+  "Customer support":
+    "Listen to the problem and guide the caller through one step at a time. Ask for clarification before suggesting a solution.",
+  "Appointment booking":
+    "Ask for the service, preferred day and time. Repeat details and explain that the team must confirm availability.",
+  Sales:
+    "Learn what the caller needs. Recommend only relevant services and explain verified prices clearly.",
+  Restaurant:
+    "Answer menu and opening hours questions. Collect the date, time and party size for reservation requests. Never promise a table without confirmation.",
+  Custom: "",
+};
+const voices = [
+  ["af_heart", "Heart", "American · Female"],
+  ["af_bella", "Bella", "American · Female"],
+  ["am_adam", "Adam", "American · Male"],
+  ["bf_emma", "Emma", "British · Female"],
+  ["bm_george", "George", "British · Male"],
+  ["hf_alpha", "Alpha", "Hindi · Female"],
+  ["hm_omega", "Omega", "Hindi · Male"],
+];
+export const voiceName = (id: string | null) =>
+  voices.find((v) => v[0] === id)?.[1] || "Default voice";
+type Props = {
+  voice: string;
+  setVoice: (id: string) => void;
+  language: string;
+  setLanguage: (lang: string) => void;
+  pref: Pref;
+  setPref: (p: Pref) => void;
+};
+const field = "flex flex-col gap-2 text-sm font-medium";
+const select = "h-10 w-full rounded-lg border bg-background px-3 text-sm";
+export function VoicePicker({
+  voice,
+  setVoice,
+  language,
+  setLanguage,
+  pref,
+  setPref,
+}: Props) {
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const [playing, play] = useState("");
+  const [error, setError] = useState("");
+  const [sample, setSample] = useState("");
+  const [loading, setLoading] = useState(false);
+  const req = useRef<AbortController | null>(null);
+  function stop() {
+    req.current?.abort();
+    const a = audio.current;
+    if (a) {
+      a.pause();
+      if (a.src.startsWith("blob:")) URL.revokeObjectURL(a.src);
+      audio.current = null;
     }
-    target[i] = sum / buffer.numberOfChannels;
   }
-  const source = offline.createBufferSource();
-  source.buffer = mono;
-  source.connect(offline.destination);
-  source.start();
-  const rendered = await offline.startRendering();
-  const samples = rendered.getChannelData(0);
-  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
-  const writeStr = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + samples.length * 2, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-  for (let j = 0; j < samples.length; j++) {
-    const v = Math.max(-1, Math.min(1, samples[j]));
-    view.setInt16(44 + j * 2, Math.round(v * 32767), true);
+  useEffect(() => () => stop(), []);
+  async function preview(id: string, custom = false) {
+    stop();
+    setError("");
+    setLoading(false);
+    if (playing === id && !custom) {
+      play("");
+      return;
+    }
+    const controller = (req.current = new AbortController());
+    try {
+      let src = "/" + id + ".mp3";
+      if (custom) {
+        setLoading(true);
+        const r = await fetch("/api/console/agents/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            voice: id,
+            text: sample.trim(),
+            speed: pref.speed,
+          }),
+          signal: controller.signal,
+        });
+        if (!r.ok)
+          throw Error((await r.json()).error || "Custom preview unavailable");
+        src = URL.createObjectURL(await r.blob());
+      }
+      const a = (audio.current = new Audio(src));
+      a.playbackRate = custom ? 1 : pref.speed;
+      a.onended = () => {
+        if (audio.current === a) {
+          stop();
+          play("");
+        }
+      };
+      play(id);
+      await a.play();
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        play("");
+        setError((e as Error).message);
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
   }
-  return new Blob([view.buffer], { type: "audio/wav" });
+  return (
+    <div className="space-y-4">
+      <label className={field}>
+        Conversation language
+        <select
+          className={select}
+          value={language}
+          onChange={(e) => {
+            stop();
+            play("");
+            setLoading(false);
+            setLanguage(e.target.value);
+            setVoice(e.target.value === "hi" ? "hf_alpha" : "af_heart");
+          }}
+        >
+          <option value="en">English</option>
+          <option value="hi">Hindi · हिन्दी</option>
+          {!["en", "hi"].includes(language) && (
+            <option value={language}>{language} · legacy</option>
+          )}
+        </select>
+      </label>
+      <div className="grid gap-2" aria-label="Voice library">
+        {voices
+          .filter(([id]) => id.startsWith("h") === (language === "hi"))
+          .map(([id, name, accent]) => (
+            <div
+              key={id}
+              className={
+                "flex items-center gap-2 rounded-xl border p-2 " +
+                (id === voice ? "border-blue-500 bg-blue-500/5" : "")
+              }
+            >
+              <button
+                type="button"
+                aria-label={(playing === id ? "Stop " : "Play ") + name}
+                onClick={() => preview(id)}
+                className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-600 text-white"
+              >
+                {playing === id ? <Pause size={16} /> : <Play size={16} />}
+              </button>
+              <button
+                type="button"
+                aria-pressed={voice === id}
+                onClick={() => setVoice(id)}
+                className="flex flex-1 items-center justify-between text-left text-sm"
+              >
+                <span>
+                  <b>{name}</b>
+                  <span className="block text-xs text-muted-foreground">
+                    {accent}
+                  </span>
+                </span>
+                {voice === id && <Check size={18} className="text-blue-600" />}
+              </button>
+            </div>
+          ))}
+      </div>
+      <label className={field}>
+        Speaking speed · {pref.speed.toFixed(2)}×
+        <input
+          type="range"
+          min=".8"
+          max="1.2"
+          step=".05"
+          value={pref.speed}
+          onChange={(e) => {
+            const speed = Number(e.target.value);
+            setPref({ ...pref, speed });
+            if (audio.current) audio.current.playbackRate = speed;
+          }}
+        />
+      </label>
+      <details>
+        <summary className="cursor-pointer text-sm">
+          Try a custom sentence
+        </summary>
+        <div className="mt-3 space-y-2">
+          <Input
+            placeholder="Enter a sample sentence"
+            maxLength={300}
+            value={sample}
+            onChange={(e) => setSample(e.target.value)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={loading || !sample.trim()}
+            onClick={() => preview(voice, true)}
+          >
+            {loading ? "Preparing…" : "Preview " + voiceName(voice)}
+          </Button>
+          <p className="text-xs text-muted-foreground">
+            Custom speech uses voice credits when the engine is connected.
+            Library samples are free.
+          </p>
+        </div>
+      </details>
+      {error && (
+        <p role="alert" className="text-sm text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
-
+export function CallRules({ pref, setPref }: Pick<Props, "pref" | "setPref">) {
+  const [error, setError] = useState("");
+  return (
+    <div className="space-y-3">
+      <label className={field}>
+        Business knowledge
+        <Textarea
+          maxLength={6000}
+          rows={4}
+          placeholder="Hours, services, prices and policies"
+          value={pref.knowledge}
+          onChange={(e) => setPref({ ...pref, knowledge: e.target.value })}
+        />
+      </label>
+      <label className="block text-xs text-muted-foreground">
+        Import plain text or Markdown · up to 6,000 characters
+        <input
+          type="file"
+          className="mt-2 block w-full file:mr-2 file:rounded-md file:bg-muted file:p-2"
+          accept=".txt,.md"
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            try {
+              if (f.size > 24000 || !/[.](txt|md)$/i.test(f.name))
+                throw Error();
+              const t = await f.text();
+              if (t.length > 6000) throw Error();
+              setPref({ ...pref, knowledge: t });
+              setError("");
+            } catch {
+              setError("Choose a .txt or .md file of up to 6,000 characters.");
+            }
+          }}
+        />
+      </label>
+      {error && <small role="alert">{error}</small>}
+      <details className="text-sm">
+        <summary className="cursor-pointer font-medium">Turn taking</summary>
+        <div className="mt-3 space-y-4">
+          <label className="flex gap-2">
+            <input
+              type="checkbox"
+              checked={pref.interrupt}
+              onChange={(e) =>
+                setPref({ ...pref, interrupt: e.target.checked })
+              }
+            />
+            Allow callers to interrupt
+          </label>
+          <label className={field}>
+            Wait after speech · {pref.silenceMs} ms
+            <input
+              type="range"
+              min={350}
+              max={1500}
+              step={50}
+              value={pref.silenceMs}
+              onChange={(e) =>
+                setPref({ ...pref, silenceMs: Number(e.target.value) })
+              }
+            />
+          </label>
+        </div>
+      </details>
+    </div>
+  );
+}
+export function Builder({
+  onCreate,
+  busy,
+  error,
+}: {
+  onCreate: (data: object) => void;
+  busy: boolean;
+  error: string;
+}) {
+  const [step, go] = useState(0),
+    [name, setName] = useState(""),
+    [pref, setPref] = useState(defaults),
+    [voice, setVoice] = useState("af_heart"),
+    [language, setLanguage] = useState("en"),
+    [instructions, setInstructions] = useState(templates.Receptionist),
+    [greeting, setGreeting] = useState<string | null>(null);
+  const first =
+    greeting ??
+    (language === "hi"
+      ? "नमस्ते! मैं आपकी क्या मदद कर सकती हूँ?"
+      : "Hello" +
+        (pref.business.trim()
+          ? ", thanks for calling " + pref.business.trim()
+          : "") +
+        ". How can I help you today?");
+  const can =
+    step === 0
+      ? !!name.trim()
+      : step === 2
+        ? !!instructions.trim() && !!first.trim()
+        : true;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>
+          {
+            [
+              "Create voice agent",
+              "Choose a voice",
+              "Shape the conversation",
+              "Ready for a test call",
+            ][step]
+          }
+        </DialogTitle>
+        <DialogDescription>
+          Step {step + 1} of 4 ·{" "}
+          {["Identity", "Voice library", "Behaviour", "Review"][step]}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex gap-1">
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className={
+              "h-1 flex-1 rounded-full " +
+              (i <= step ? "bg-blue-600" : "bg-muted")
+            }
+          />
+        ))}
+      </div>
+      <div key={step} className="min-h-0 space-y-4 overflow-y-auto px-1 py-2">
+        {step === 0 && (
+          <>
+            <label className={field}>
+              Agent name
+              <Input
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={90}
+                placeholder="Meera"
+              />
+            </label>
+            <label className={field}>
+              Business name
+              <Input
+                value={pref.business}
+                maxLength={100}
+                onChange={(e) => setPref({ ...pref, business: e.target.value })}
+                placeholder="Bihari Kitchen"
+              />
+            </label>
+            <label className={field}>
+              What should this agent do?
+              <select
+                className={select}
+                value={pref.purpose}
+                onChange={(e) => {
+                  setPref({ ...pref, purpose: e.target.value });
+                  setInstructions(templates[e.target.value]);
+                }}
+              >
+                {Object.keys(templates).map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
+        {step === 1 && (
+          <VoicePicker
+            {...{ voice, setVoice, language, setLanguage, pref, setPref }}
+          />
+        )}
+        {step === 2 && (
+          <>
+            <label className={field}>
+              First spoken greeting
+              <Textarea
+                maxLength={300}
+                value={first}
+                onChange={(e) => setGreeting(e.target.value)}
+              />
+            </label>
+            <label className={field}>
+              Instructions and tone
+              <Textarea
+                rows={4}
+                value={instructions}
+                maxLength={10000}
+                onChange={(e) => setInstructions(e.target.value)}
+              />
+            </label>
+            <CallRules {...{ pref, setPref }} />
+          </>
+        )}
+        {step === 3 && (
+          <div className="space-y-3 text-center break-words">
+            <AudioLines className="mx-auto size-12 text-blue-600" />
+            <h3 className="text-xl font-semibold">{name}</h3>
+            <p>
+              {pref.purpose} · {voiceName(voice)} · {pref.speed}×
+            </p>
+            <blockquote className="rounded-xl bg-muted p-4 text-sm">
+              “{first}”
+            </blockquote>
+            <p className="text-sm text-muted-foreground">
+              Save a private draft. Start the call in the studio when you’re
+              ready to use your microphone.
+            </p>
+          </div>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-red-600">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-between gap-2 border-t pt-4">
+        <Button
+          variant="ghost"
+          disabled={busy || !step}
+          onClick={() => go(step - 1)}
+        >
+          Back
+        </Button>
+        <Button
+          disabled={!can || busy}
+          onClick={() =>
+            step < 3
+              ? go(step + 1)
+              : onCreate({
+                  name: name.trim(),
+                  instructions,
+                  greeting: first,
+                  voiceId: voice,
+                  preferences: pref,
+                  language,
+                  interactionMode: "voice",
+                })
+          }
+        >
+          {busy
+            ? "Saving…"
+            : ["Choose voice", "Continue", "Review", "Create & open test call"][
+                step
+              ]}
+        </Button>
+      </div>
+    </>
+  );
+}
 export function AgentTestPanel({
   agentId,
   agentName,
-  emoji,
   greeting,
-  status,
-  interactionMode,
+  language,
+  speed,
+  dirty,
 }: {
   agentId: string;
   agentName: string;
-  emoji: string;
   greeting: string;
-  status: string;
-  interactionMode: string;
+  language: string;
+  speed: number;
+  dirty: boolean;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    greeting ? [{ id: "greeting", role: "agent", text: greeting }] : [],
+  const [note, setNote] = useState(""),
+    [level, setLevel] = useState(-1);
+  const release = useRef<() => void>(() => {});
+  useEffect(
+    () => () => {
+      release.current();
+      window.speechSynthesis?.cancel();
+    },
+    [],
   );
-  const [input, setInput] = useState("");
-  const [sessionToken, setSessionToken] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [autoSpeak, setAutoSpeak] = useState(true);
-  const [error, setError] = useState("");
-
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  useEffect(() => {
-    fetch(`/api/console/agents/${agentId}/test`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { voiceReady?: boolean } | null) => {
-        if (d) setVoiceEnabled(Boolean(d.voiceReady));
-      })
-      .catch(() => {});
-  }, [agentId]);
-
-  useEffect(() => {
-    setMessages((prev) => {
-      if (prev.length === 0 && greeting) {
-        return [{ id: "greeting", role: "agent", text: greeting }];
-      }
-      if (prev.length === 1 && prev[0].id === "greeting") {
-        return greeting ? [{ id: "greeting", role: "agent", text: greeting }] : [];
-      }
-      return prev;
-    });
-  }, [greeting]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, busy]);
-
-  function stopAudio() {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
-  }
-
-  function resetConversation() {
-    if (busy || recording) return;
-    stopAudio();
-    setSessionToken(undefined);
-    setError("");
-    setMessages(
-      greeting ? [{ id: "greeting", role: "agent", text: greeting }] : [],
-    );
-  }
-
-  async function playVoice(text: string) {
-    if (!voiceEnabled || !text.trim()) return;
-    stopAudio();
-    try {
-      const res = await fetch(`/api/console/agents/${agentId}/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "speak", text }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || "Voice playback unavailable");
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      audio.onended = () => URL.revokeObjectURL(url);
-      audio.onerror = () => URL.revokeObjectURL(url);
-      await audio.play();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function sendMessage(textToSend: string, spokenInput = false) {
-    const clean = textToSend.trim();
-    if (!clean || busy) return;
-    setError("");
-    setBusy(true);
-    stopAudio();
-    setMessages((prev) => [
-      ...prev,
-      { id: "u-" + Date.now(), role: "user", text: clean },
-    ]);
-
-    try {
-      const res = await fetch(`/api/console/agents/${agentId}/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "chat", text: clean, sessionToken }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 401) setSessionToken(undefined);
-        throw new Error(data.error || "Unable to get a response");
-      }
-      setSessionToken(data.sessionToken);
-      setMessages((prev) => [
-        ...prev,
-        { id: "a-" + Date.now(), role: "agent", text: data.text },
-      ]);
-      if (
-        (spokenInput || autoSpeak) &&
-        voiceEnabled &&
-        interactionMode !== "text"
-      ) {
-        void playVoice(data.text);
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggleMic() {
-    if (recorderRef.current && recorderRef.current.state === "recording") {
-      recorderRef.current.stop();
-      return;
-    }
-    if (busy) return;
-    setError("");
-    if (typeof window !== "undefined" && !window.isSecureContext) {
-      setError(
-        "Voice recording requires HTTPS or http://localhost. You can continue testing via text here.",
-      );
-      return;
-    }
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setError("Microphone recording is not supported in this browser.");
-      return;
-    }
+  async function check() {
+    release.current();
+    let done = false;
+    release.current = () => {
+      done = true;
+    };
+    setNote("Allow microphone access");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const recorder = new MediaRecorder(stream);
-      recorderRef.current = recorder;
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
+      const off = () => stream.getTracks().forEach((t) => t.stop());
+      if (done) {
+        off();
+        return;
+      }
+      release.current = off;
+      const ctx = new AudioContext(),
+        meter = ctx.createAnalyser();
+      ctx.createMediaStreamSource(stream).connect(meter);
+      const data = new Uint8Array(meter.fftSize);
+      setNote("Speak for five seconds");
+      let peak = 0;
+      const timer = setInterval(() => {
+        meter.getByteTimeDomainData(data);
+        const v = Math.max(...data) - Math.min(...data);
+        peak = Math.max(peak, v);
+        setLevel(v);
+      }, 80);
+      const timeout = setTimeout(() => {
+        release.current();
+        setNote(
+          peak > 4
+            ? "Microphone detected sound"
+            : "No sound detected. Check your microphone.",
+        );
+      }, 5000);
+      release.current = () => {
+        clearInterval(timer);
+        clearTimeout(timeout);
+        off();
+        void ctx.close();
+        setLevel(-1);
       };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        setRecording(false);
-        setBusy(true);
-        try {
-          const blob = new Blob(chunks, { type: recorder.mimeType });
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext })
-              .webkitAudioContext;
-          const ctx = new AudioCtx();
-          const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
-          const wav = await encodeWav16kMono(decoded);
-          await ctx.close();
-          const form = new FormData();
-          form.append("file", wav, "test.wav");
-          const res = await fetch(`/api/console/agents/${agentId}/test`, {
-            method: "POST",
-            body: form,
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "Transcription failed");
-          setBusy(false);
-          await sendMessage(data.text, true);
-        } catch (e) {
-          setError((e as Error).message);
-          setBusy(false);
-        }
-      };
-      recorder.start();
-      setRecording(true);
-    } catch (e) {
-      setError((e as Error).message || "Microphone access denied");
+    } catch {
+      release.current();
+      setNote("Check your microphone permission and try again.");
     }
   }
-
-  const canUseVoice = voiceEnabled && interactionMode !== "text";
-
   return (
-    <Card className="flex flex-col">
-      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b pb-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border bg-muted text-xl">
-            {emoji || "🎙️"}
-          </div>
-          <div className="flex min-w-0 flex-col">
-            <CardTitle className="truncate text-base">
-              Test {agentName}
-            </CardTitle>
-            <CardDescription className="flex items-center gap-1.5 text-xs">
-              <span>
-                {status === "active"
-                  ? "Live preview"
-                  : "Pre-deploy sandbox"}
-              </span>
-              <Badge variant="secondary" className="text-[11px]">
-                {status}
-              </Badge>
-            </CardDescription>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1">
-          {canUseVoice && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={autoSpeak ? "Mute voice replies" : "Enable voice replies"}
-              onClick={() => {
-                setAutoSpeak((v) => !v);
-                if (autoSpeak) stopAudio();
-              }}
-            >
-              {autoSpeak ? <Volume2Icon /> : <VolumeXIcon />}
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Reset test conversation"
-            disabled={busy || recording}
-            onClick={resetConversation}
-          >
-            <RotateCcwIcon />
+    <div className="space-y-4">
+      <Script src="/widget.js" strategy="afterInteractive" />
+      {dirty ? (
+        <p className="rounded-xl border p-6 text-sm">
+          Save your changes before starting a call.
+        </p>
+      ) : (
+        React.createElement("vachaspati-call", {
+          studio: "",
+          "data-agent-id": agentId,
+          "data-name": agentName,
+          key: agentId + agentName,
+        })
+      )}
+      <div className="space-y-3 rounded-xl border bg-card p-4">
+        <h3 className="text-sm font-semibold">Device sound check</h3>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={check}>
+            <Mic />
+            Check mic
           </Button>
-        </div>
-      </CardHeader>
-
-      <CardContent className="flex flex-col gap-3 pt-4">
-        <div
-          ref={scrollRef}
-          className="flex h-80 flex-col gap-3 overflow-y-auto pr-1"
-        >
-          {messages.length === 0 && !busy && (
-            <div className="m-auto flex max-w-xs flex-col items-center gap-1 text-center text-sm text-muted-foreground">
-              <span>Send a message below to test your agent&apos;s behavior before deploying.</span>
-            </div>
-          )}
-
-          <AnimatePresence initial={false}>
-            {messages.map((m) => (
-              <motion.div
-                key={m.id}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className={cn(
-                  "flex flex-col gap-1",
-                  m.role === "user" ? "items-end" : "items-start",
-                )}
-              >
-                <div
-                  className={cn(
-                    "max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap",
-                    m.role === "user"
-                      ? "bg-primary text-primary-foreground"
-                      : "border bg-muted/50 text-foreground",
-                  )}
-                >
-                  {m.text}
-                </div>
-                {m.role === "agent" && canUseVoice && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void playVoice(m.text)}
-                  >
-                    <Volume2Icon data-icon="inline-start" />
-                    Listen
-                  </Button>
-                )}
-              </motion.div>
-            ))}
-          </AnimatePresence>
-
-          {busy && (
-            <div className="flex items-center gap-2 self-start rounded-xl border bg-muted/50 px-3.5 py-2.5 text-sm text-muted-foreground">
-              <Spinner />
-              <span className="shimmer">
-                {recording ? "Transcribing…" : "Thinking…"}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <Alert variant="destructive">
-            <AlertCircleIcon />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-      </CardContent>
-
-      <CardFooter className="border-t pt-4">
-        <form
-          className="flex w-full items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const val = input;
-            setInput("");
-            void sendMessage(val, false);
-          }}
-        >
-          <InputGroup>
-            <InputGroupInput
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              disabled={busy || recording}
-              placeholder={
-                recording
-                  ? "Listening… click stop to send"
-                  : `Message ${agentName}…`
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!greeting}
+            onClick={() => {
+              if (!window.speechSynthesis) {
+                setNote("Speech playback unavailable on this device.");
+                return;
               }
-            />
-            {canUseVoice && (
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  size="icon-xs"
-                  variant={recording ? "destructive" : "ghost"}
-                  aria-label={recording ? "Stop recording" : "Speak message"}
-                  disabled={busy}
-                  onClick={() => void toggleMic()}
-                >
-                  {recording ? <SquareIcon /> : <MicIcon />}
-                </InputGroupButton>
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-
-          <Button
-            type="submit"
-            size="icon"
-            disabled={busy || recording || !input.trim()}
-            aria-label="Send test message"
+              const u = new SpeechSynthesisUtterance(greeting);
+              u.lang = language;
+              u.rate = speed;
+              u.onerror = () => setNote("No compatible device voice found.");
+              speechSynthesis.cancel();
+              speechSynthesis.speak(u);
+            }}
           >
-            <SendIcon />
+            <Play />
+            Hear greeting
           </Button>
-        </form>
-      </CardFooter>
-    </Card>
+        </div>
+        {level >= 0 && <meter className="w-full" max={160} value={level} />}
+        <p role="status" className="text-xs text-muted-foreground">
+          {note ||
+            "Greeting playback uses your device’s voice. Microphone checks stay on this device."}
+        </p>
+      </div>
+    </div>
   );
 }

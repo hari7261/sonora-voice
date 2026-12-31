@@ -213,3 +213,26 @@ async def test_voice_engine_http_health_and_honest_unconfigured_503() -> None:
             headers={"X-Worker-Secret": settings.sherpa_worker_secret},
         )
         assert sy.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_greeting_once_and_no_interrupt_mode() -> None:
+    audio: list[AudioChunk] = []
+    states: list[SessionState] = []
+    transcripts: list[tuple] = []
+    ctx = VoiceSessionContext(session_id="greeting", agent_id="agent", model="mock", allow_interrupt=False)
+    orch = VoiceTurnOrchestrator(
+        ctx, EnergyVAD(speech_rms_threshold=0.01), StubASR(), SlowStreamingLLM(["Hello."]), StubTTS(),
+        on_audio_out=lambda c: _append_async(audio, c),
+        on_transcript=lambda r, t, f: _append_async(transcripts, (r, t, f)),
+        on_state=lambda s: _append_async(states, s),
+    )
+    orch.greet("Welcome.")
+    orch.greet("Duplicate.")
+    await asyncio.sleep(0.05)
+    assert transcripts == [("assistant", "Welcome.", True)]
+    assert audio and states == [SessionState.SPEAKING, SessionState.IDLE]
+    orch.state = SessionState.SPEAKING
+    await orch.process_frame(_tone_pcm16(0.4, 60))
+    assert orch.state == SessionState.SPEAKING
+    await orch.close()

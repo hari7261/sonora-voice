@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,12 +26,23 @@ from app.providers.openrouter_utils import is_openrouter_model_id
 router = APIRouter(prefix="/api/console/agents", tags=["console-agents"])
 
 
+class CallPreferences(BaseModel):
+    business: str = Field(default="", max_length=100)
+    purpose: str = Field(default="Custom", max_length=80)
+    speed: float = Field(default=1, ge=0.8, le=1.2)
+    silenceMs: int = Field(default=550, ge=350, le=1500)
+    interrupt: bool = True
+    knowledge: str = Field(default="", max_length=6000)
+
+
 class CreateAgentBody(BaseModel):
     name: str = ""
     instructions: str = ""
     language: str = "en"
     avatarEmoji: str | None = None
-    interactionMode: str = "voice-text"
+    interactionMode: str = "voice"
+    voiceId: str = Field(default="af_heart", max_length=100)
+    preferences: CallPreferences = Field(default_factory=CallPreferences)
     llmModel: str | None = None
     greeting: str = ""
 
@@ -46,7 +57,7 @@ async def list_agents(
             text(
                 f"""
                 SELECT a.id::text, a.name, a.avatar_emoji, a.instructions, a.status,
-                       a.language_code, a.voice_id, a.llm_model, a.greeting,
+                       a.language_code, a.voice_id, a.call_preferences AS preferences, a.llm_model, a.greeting,
                        a.accent_color, a.interaction_mode, a.created_at::text,
                        COALESCE(array_agg(d.domain) FILTER (WHERE d.domain IS NOT NULL), '{{}}'::text[]) AS domains
                 FROM {SCHEMA}.vachaspati_agents a
@@ -95,8 +106,8 @@ async def create_agent(
             text(
                 f"""
                 INSERT INTO {SCHEMA}.vachaspati_agents
-                  (account_id, name, avatar_emoji, instructions, language_code, llm_model, greeting, interaction_mode, status)
-                VALUES (:aid, :name, :emoji, :inst, :lang, :model, :greet, :mode, 'draft')
+                  (account_id, name, avatar_emoji, instructions, language_code, llm_model, greeting, interaction_mode, voice_id, call_preferences, status)
+                VALUES (:aid, :name, :emoji, :inst, :lang, :model, :greet, :mode, :vid, CAST(:prefs AS jsonb), 'draft')
                 RETURNING id::text
                 """
             ),
@@ -109,6 +120,8 @@ async def create_agent(
                 "model": llm_model,
                 "greet": greeting,
                 "mode": mode,
+                "vid": body.voiceId,
+                "prefs": body.preferences.model_dump_json(),
             },
         )
     ).scalar_one()
@@ -129,6 +142,12 @@ async def update_agent(
     if not isinstance(data, dict):
         raise AppError("Invalid request", 400)
 
+    prefs = None
+    if "preferences" in data:
+        try:
+            prefs = CallPreferences.model_validate(data["preferences"]).model_dump_json()
+        except ValueError:
+            raise AppError("Invalid call settings", 400) from None
     name = data["name"].strip() if isinstance(data.get("name"), str) else None
     emoji = valid_emoji_logo(data["avatarEmoji"]) if "avatarEmoji" in data else None
     instructions = data["instructions"].strip() if isinstance(data.get("instructions"), str) else None
@@ -201,10 +220,10 @@ async def update_agent(
             await db.rollback()
             raise ServiceUnavailableError("OpenRouter is not configured on the server")
         active_mode = mode or existing["interaction_mode"]
-        if "voice" in active_mode and not (settings.voice_ready or settings.livekit_configured):
+        if "voice" in active_mode and not settings.calls_configured:
             await db.rollback()
             raise ServiceUnavailableError(
-                "Voice infrastructure is not configured: switch interaction mode to Text only or configure Voice Engine / LiveKit"
+                "Connect LiveKit and the voice engine before publishing."
             )
         domain_count = int(
             (
@@ -227,6 +246,7 @@ async def update_agent(
                 instructions = COALESCE(:inst, instructions),
                 greeting = COALESCE(:greet, greeting),
                 llm_model = :model,
+                call_preferences = COALESCE(CAST(:prefs AS jsonb), call_preferences),
                 voice_id = COALESCE(:voice, voice_id),
                 language_code = COALESCE(:lang, language_code),
                 accent_color = COALESCE(:color, accent_color),
@@ -245,6 +265,7 @@ async def update_agent(
             "greet": greeting,
             "model": resolved_model,
             "voice": voice_id,
+            "prefs": prefs,
             "lang": language,
             "color": accent_color,
             "mode": mode,
@@ -289,7 +310,7 @@ async def get_agent_test_status(
         {
             "openrouterReady": bool(settings.openrouter_api_key),
             "voiceReady": settings.voice_ready,
-            "realtimeReady": settings.livekit_configured,
+            "realtimeReady": settings.calls_configured,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -365,7 +386,35 @@ async def run_agent_test(
             )
             raise
 
+    if agent.get("interaction_mode") == "voice":
+        raise ForbiddenError("Use a voice call to test this agent")
     text_input = str(data.get("text") or "").strip()
     session_token = data.get("sessionToken") if isinstance(data.get("sessionToken"), str) else None
     reply = await agent_chat(db, agent, text_input, session_token)
     return JSONResponse(reply, headers={"Cache-Control": "no-store"})
+
+class PreviewBody(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+    voice: str
+    speed: float = Field(default=1, ge=0.8, le=1.2)
+
+
+@router.post("/preview", dependencies=[Depends(require_safe_origin)])
+async def preview_voice(
+    body: PreviewBody,
+    ws: WorkspaceContext = Depends(workspace_roles("owner", "admin", "developer")),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if body.voice not in {"af_heart", "af_bella", "am_adam", "hf_alpha", "hm_omega", "bf_emma", "bm_george"}:
+        raise AppError("Choose a supported voice", 400)
+    if not get_settings().voice_ready:
+        raise ServiceUnavailableError("Studio voice previews are offline")
+    units = len(body.text)
+    held = await reserve_credits(db, ws.account_id, "tts", units)
+    try:
+        audio = await synthesize_speech(body.text, body.voice, "hi" if body.voice.startswith("h") else "en", speed=body.speed)
+    except Exception:
+        await finish_usage(db, ws.account_id, held.request_id, "tts", units, 0, 503)
+        raise
+    await finish_usage(db, ws.account_id, held.request_id, "tts", units, held.credits, 200)
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})

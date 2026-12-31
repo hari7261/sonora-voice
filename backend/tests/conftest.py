@@ -27,6 +27,9 @@ os.environ.setdefault("RAZORPAY_WEBHOOK_SECRET", secrets.token_urlsafe(24))
 os.environ.setdefault("OPENROUTER_API_KEY", "sk-or-test-key-placeholder")
 os.environ.setdefault("SHERPA_INFERENCE_URL", "http://127.0.0.1:18080")
 os.environ.setdefault("SHERPA_WORKER_SECRET", secrets.token_urlsafe(32))
+os.environ.setdefault("LIVEKIT_URL", "ws://127.0.0.1:7880")
+os.environ.setdefault("LIVEKIT_API_KEY", "test-livekit")
+os.environ.setdefault("LIVEKIT_API_SECRET", secrets.token_urlsafe(32))
 
 import contextlib
 

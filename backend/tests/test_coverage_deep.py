@@ -310,3 +310,21 @@ async def test_admin_extended_mutations_and_fallbacks_and_support_notifications(
     # Also test password reset token lookup failure
     assert (await client.post("/api/auth/password-reset/confirm", headers=origin_headers, json={"token": generate_token(32), "password": "ValidPassword!1234"})).status_code == 400
     assert sha256_hex("x") != ""
+
+
+@pytest.mark.asyncio
+async def test_voice_builder_round_trip(client: AsyncClient, origin_headers: dict[str, str], clean_tables: None) -> None:
+    await _register_login(client, origin_headers, "builder@example.com")
+    url = "/api/console/agents"
+    body = {"name": "Mira", "voiceId": "bf_emma", "greeting": "Welcome.",
+            "preferences": {"speed": 1.1, "knowledge": "Closed Sundays.", "interrupt": False}}
+    response = await client.post(url, headers=origin_headers, json=body)
+    assert response.status_code == 201
+    row = (await client.get(url)).json()["agents"][0]
+    assert row["interaction_mode"] == "voice" and row["voice_id"] == "bf_emma"
+    assert row["preferences"]["speed"] == 1.1 and row["preferences"]["interrupt"] is False
+    path = url + "/" + row["id"]
+    assert (await client.post(path + "/test", headers=origin_headers, json={"text": "hello"})).status_code == 403
+    assert (await client.patch(path, headers=origin_headers, json={"preferences": {"speed": 9}})).status_code == 400
+    assert (await client.patch(path, headers=origin_headers, json={"preferences": {"speed": 0.95}})).status_code == 200
+    assert (await client.get(url)).json()["agents"][0]["preferences"]["speed"] == 0.95

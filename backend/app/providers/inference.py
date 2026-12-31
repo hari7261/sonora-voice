@@ -71,7 +71,7 @@ async def transcribe_audio(audio_bytes: bytes, language: str = "en") -> dict[str
     return {"text": text_out, "duration_seconds": data.get("duration_seconds")}
 
 
-async def synthesize_speech(text: str, voice: str = "", language: str = "en") -> bytes:
+async def synthesize_speech(text: str, voice: str = "", language: str = "en", *, speed: float = 1.0) -> bytes:
     settings = get_settings()
     base = settings.voice_worker_url
     secret = settings.sherpa_worker_secret
@@ -81,7 +81,7 @@ async def synthesize_speech(text: str, voice: str = "", language: str = "en") ->
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
             f"{base}/synthesize",
-            json={"text": spoken, "voice": voice or "default", "language": language},
+            json={"text": spoken, "voice": voice or "default", "speed": speed, "language": language},
             headers={
                 "Content-Type": "application/json",
                 "X-Worker-Secret": secret,

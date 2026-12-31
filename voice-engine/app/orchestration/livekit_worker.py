@@ -38,6 +38,9 @@ class JoinRoomRequest:
     voice: str = "default"
     system_prompt: str = "You are a helpful voice assistant."
     max_duration_seconds: int = 900
+    greeting: str = ""
+    silence_ms: int | None = None
+    interrupt: bool = True
 
 
 def mint_agent_token(settings: VoiceSettings, room_name: str, session_id: str, ttl_seconds: int = 900) -> str:
@@ -80,7 +83,7 @@ class LiveKitSessionRunner:
         self.req = req
         self.settings = settings
         self.room = rtc.Room()
-        self._audio_source = rtc.AudioSource(sample_rate=settings.target_sample_rate, num_channels=1)
+        self._audio_source = rtc.AudioSource(sample_rate=24000, num_channels=1)
         self._on_meter = on_meter
         self._on_end = on_end
         self._started_at = time.monotonic()
@@ -98,7 +101,8 @@ class LiveKitSessionRunner:
             max_queue_frames=settings.max_audio_queue_frames,
             max_duration_seconds=min(req.max_duration_seconds, settings.max_session_duration_seconds),
             silence_timeout_seconds=settings.silence_timeout_seconds,
-            vad_silence_threshold_ms=settings.vad_silence_threshold_ms,
+            vad_silence_threshold_ms=req.silence_ms or settings.vad_silence_threshold_ms,
+            allow_interrupt=req.interrupt,
             sample_rate=settings.target_sample_rate,
         )
         self.orchestrator = VoiceTurnOrchestrator(
@@ -129,13 +133,16 @@ class LiveKitSessionRunner:
         samples_per_channel = len(chunk.pcm16) // (2 * chunk.channels)
         if samples_per_channel <= 0:
             return
-        frame = rtc.AudioFrame(
-            data=chunk.pcm16,
-            sample_rate=chunk.sample_rate,
-            num_channels=chunk.channels,
-            samples_per_channel=samples_per_channel,
-        )
-        await self._audio_source.capture_frame(frame)
+        # Kokoro produces 24 kHz mono. Keep outgoing buffers short for barge-in.
+        stride = max(1, chunk.sample_rate // 50) * 2 * chunk.channels
+        for start in range(0, len(chunk.pcm16), stride):
+            data = chunk.pcm16[start : start + stride]
+            frame = rtc.AudioFrame(
+                data=data, sample_rate=chunk.sample_rate, num_channels=chunk.channels,
+                samples_per_channel=len(data) // (2 * chunk.channels),
+            )
+            await self._audio_source.capture_frame(frame)
+        await self._audio_source.wait_for_playout()
 
     async def _publish_transcript(self, role: str, text: str, is_final: bool) -> None:
         await self._publish_data(
@@ -143,6 +150,8 @@ class LiveKitSessionRunner:
         )
 
     async def _publish_state(self, state: SessionState) -> None:
+        if state == SessionState.INTERRUPTED:
+            self._audio_source.clear_queue()
         await self._publish_data({"type": "state", "state": state.value})
 
     async def handle_data_packet(self, raw: bytes) -> None:
@@ -151,7 +160,9 @@ class LiveKitSessionRunner:
             msg = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return
-        if isinstance(msg, dict) and msg.get("type") == "interrupt":
+        if isinstance(msg, dict) and msg.get("type") == "ready":
+            self.orchestrator.greet(self.req.greeting)
+        if isinstance(msg, dict) and msg.get("type") == "interrupt" and self.req.interrupt:
             await self.orchestrator.interrupt()
 
     async def _consume_audio_queue(self) -> None:
@@ -214,6 +225,10 @@ class LiveKitSessionRunner:
         def _on_data_received(packet: rtc.DataPacket) -> None:
             asyncio.create_task(self.handle_data_packet(bytes(packet.data)))
 
+        @self.room.on("participant_disconnected")
+        def _participant_left(_participant: rtc.RemoteParticipant) -> None:
+            self._stop_event.set()
+
         @self.room.on("disconnected")
         def _on_disconnected(*_args: object) -> None:
             self._stop_event.set()
@@ -224,7 +239,14 @@ class LiveKitSessionRunner:
             options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
             await self.room.local_participant.publish_track(local_track, options)
             self._consumer_task = asyncio.create_task(self._consume_audio_queue())
-            await self._stop_event.wait()
+            while not self._stop_event.is_set():
+                if self._consumer_task.done():
+                    await self._consumer_task
+                    break
+                if not self._stream_tasks and time.monotonic() - self._started_at > 30:
+                    failed, end_reason = True, "join_timeout"
+                    break
+                await asyncio.sleep(0.25)
             if (time.monotonic() - self._started_at) >= self.orchestrator.ctx.max_duration_seconds:
                 end_reason = "timeout"
         except Exception as exc:  # noqa: BLE001 - top-level room worker boundary must report failure to /end

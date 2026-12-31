@@ -275,17 +275,18 @@ class KokoroTTSAdapter(TTSProvider):
 
     def __init__(self) -> None:
         self._settings = get_voice_settings()
+        self.speed = 1.0
         self._kokoro: Any = None
 
     @property
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(
             name="kokoro-onnx",
-            supported_languages=("en",),
+            supported_languages=("en", "hi"),
             streaming_native=False,  # Sentence-level incremental chunks
             input_format="text",
             output_format="pcm16",
-            voices=("af_heart", "af_bella", "am_adam"),
+            voices=("af_heart", "af_bella", "am_adam", "bf_emma", "bm_george", "hf_alpha", "hm_omega"),
             internal_cost_per_unit_usd=0.0015,
         )
 
@@ -302,7 +303,7 @@ class KokoroTTSAdapter(TTSProvider):
             return False
 
     async def synthesize_stream(
-        self, text: str, voice: str = "default", language: str = "en"
+        self, text: str, voice: str = "default", language: str = "en", *, speed: float | None = None
     ) -> AsyncIterator[AudioChunk]:
         if not self.is_available():
             raise ProviderUnavailableError("Kokoro ONNX weights or package not installed")
@@ -314,7 +315,7 @@ class KokoroTTSAdapter(TTSProvider):
         selected_voice = voice if voice and voice != "default" else "af_heart"
         for sentence in split_sentences(text):
             samples, sample_rate = await asyncio.to_thread(
-                self._kokoro.create, sentence, voice=selected_voice, speed=1.0, lang="en-us"
+                self._kokoro.create, sentence, voice=selected_voice, speed=speed if speed is not None else self.speed, lang="hi" if language == "hi" else ("en-gb" if selected_voice.startswith("b") else "en-us")
             )
             pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
             yield AudioChunk(pcm16=pcm16, sample_rate=int(sample_rate), channels=1)
